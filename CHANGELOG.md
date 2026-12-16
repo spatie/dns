@@ -2,6 +2,20 @@
 
 All notable changes to `dns` will be documented in this file
 
+## 2.11.0 - 2026-12-16
+
+### New feature
+
+Add an opt-in `ReactDns` handler that queries nameservers from PHP without starting dig. Install `react/dns:^1.14` and select the handler with `useHandlers()` to use it.
+
+The handler supports custom nameservers, timeouts, retries, DNSSEC records and `throwOnErrorResponse()`. Existing default handlers and runtime requirements are unchanged.
+
+Includes comment cleanup and additional CNAME, PTR and SRV conversion coverage.
+
+Thanks to @mattiasgeniar (Mattias Geniar) for the contribution in https://github.com/spatie/dns/pull/131.
+
+**Full changelog:** https://github.com/spatie/dns/compare/2.10.1...2.11.0
+
 ## 2.10.1 - 2026-11-26
 
 ### Improvements
