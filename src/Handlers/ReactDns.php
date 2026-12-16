@@ -17,9 +17,6 @@ use React\EventLoop\StreamSelectLoop;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Throwable;
 
-/**
- * Writes each answer as the line dig prints for it, so the records match the Dig handler.
- */
 class ReactDns extends Handler
 {
     protected ?int $timeout = 2;
@@ -57,12 +54,7 @@ class ReactDns extends Handler
         10 => 'NOTZONE',
     ];
 
-    /**
-     * Response statuses that are real answers. NXDOMAIN means the name does not exist, so
-     * returning no records is correct.
-     *
-     * @var array<int, string>
-     */
+    /** @var array<int, string> */
     protected array $successfulResponseStatuses = ['NOERROR', 'NXDOMAIN'];
 
     public function __invoke(string $domain, int $flag, string $type): array
@@ -103,15 +95,10 @@ class ReactDns extends Handler
         return version_compare((string) InstalledVersions::getVersion('react/dns'), '1.14.0', '>=');
     }
 
-    /**
-     * Like dig, an error status is an answer, so the next nameserver is not asked then.
-     *
-     * @param  array<int, string>  $nameservers
-     */
+    /** @param array<int, string> $nameservers */
     protected function query(Query $query, array $nameservers, string $description): Message
     {
-        // Like dig, a number of tries below 1 counts as 1. dig spends the extra tries on the
-        // first nameserver and asks every other nameserver once.
+        // dig spends extra tries on the first nameserver and asks the others once.
         $tries = max(1, (int) $this->retries);
 
         foreach ($nameservers as $nameserver) {
@@ -135,8 +122,6 @@ class ReactDns extends Handler
     {
         $loop = new StreamSelectLoop;
 
-        // Like dig, a timeout below 1 counts as 1. The tries include the first attempt, and
-        // RetryExecutor only counts the attempts after it.
         $executor = new RetryExecutor(
             new TimeoutExecutor(
                 new SelectiveTransportExecutor(
@@ -162,9 +147,6 @@ class ReactDns extends Handler
         return $result;
     }
 
-    /**
-     * react/dns would send a Unicode name as raw UTF-8, dig sends punycode.
-     */
     protected function toAscii(string $domain, string $description): string
     {
         if (mb_check_encoding($domain, 'ASCII')) {
@@ -227,11 +209,7 @@ class ReactDns extends Handler
         return ['127.0.0.1'];
     }
 
-    /**
-     * react/dns needs an IP address. Like dig, the hostname is looked up on every query.
-     *
-     * @return array<int, string>
-     */
+    /** @return array<int, string> */
     protected function resolveNameserver(string $nameserver): array
     {
         if (filter_var($nameserver, FILTER_VALIDATE_IP) !== false) {
@@ -256,11 +234,7 @@ class ReactDns extends Handler
         throw CouldNotFetchDns::nameserverReturnedErrorResponse($responseStatus, $description);
     }
 
-    /**
-     * The Dig handler reads the authority section too.
-     *
-     * @return array<int, string>
-     */
+    /** @return array<int, string> */
     protected function toLines(Message $response, string $type): array
     {
         $lines = [];
@@ -312,10 +286,6 @@ class ReactDns extends Handler
         return rtrim($name, '.').'.';
     }
 
-    /**
-     * Escapes the string the way dig does, with a backslash and three digits for any byte
-     * that is not printable ASCII.
-     */
     protected function formatCharacterString(string $value): string
     {
         $escaped = preg_replace_callback(

@@ -198,6 +198,30 @@ it('turns the answer into the record that dig output gives', function (string $t
         ['priority' => 0, 'target' => ''],
         'example.com. 86400 IN MX 0 .',
     ],
+    'CNAME' => [
+        'CNAME',
+        Message::TYPE_CNAME,
+        'target.example.com',
+        'example.com. 86400 IN CNAME target.example.com.',
+    ],
+    'PTR' => [
+        'PTR',
+        Message::TYPE_PTR,
+        'host.example.com',
+        'example.com. 86400 IN PTR host.example.com.',
+    ],
+    'SRV' => [
+        'SRV',
+        Message::TYPE_SRV,
+        ['priority' => 10, 'weight' => 20, 'port' => 8443, 'target' => 'service.example.com'],
+        'example.com. 86400 IN SRV 10 20 8443 service.example.com.',
+    ],
+    'unavailable SRV' => [
+        'SRV',
+        Message::TYPE_SRV,
+        ['priority' => 0, 'weight' => 0, 'port' => 0, 'target' => ''],
+        'example.com. 86400 IN SRV 0 0 0 .',
+    ],
 ]);
 
 function recordStrings(Handler $handler, string $domain, string $nameserver, string $type): array
