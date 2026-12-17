@@ -3,6 +3,8 @@
 use React\Dns\Model\Message;
 use React\Dns\Model\Record as ResourceRecord;
 use React\Dns\Query\Query;
+use React\EventLoop\LoopInterface;
+use React\Promise\PromiseInterface;
 use Spatie\Dns\Dns;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Spatie\Dns\Handlers\Dig;
@@ -10,6 +12,8 @@ use Spatie\Dns\Handlers\Handler;
 use Spatie\Dns\Handlers\ReactDns;
 use Spatie\Dns\Support\Factory;
 use Spatie\Dns\Test\TestClasses\CustomHandler;
+
+use function React\Promise\resolve;
 
 it('returns the same records as dig', function (string $domain, string $nameserver, string $type) {
     $react = recordStrings(new ReactDns(new Factory), $domain, $nameserver, $type);
@@ -242,9 +246,9 @@ function reactDnsAnswering(Message $response): Dns
     {
         public Message $response;
 
-        protected function queryNameserver(Query $query, string $nameserver, int $tries): Message
+        protected function sendQuery(Query $query, string $nameserver, int $tries, LoopInterface $loop): PromiseInterface
         {
-            return $this->response;
+            return resolve($this->response);
         }
     };
 
