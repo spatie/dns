@@ -2,6 +2,7 @@
 
 use React\Dns\Model\Message;
 use React\Dns\Model\Record as ResourceRecord;
+use React\Dns\Query\Query;
 use Spatie\Dns\Dns;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Spatie\Dns\Handlers\Dig;
@@ -75,7 +76,7 @@ it('returns no records for an error status when not asked to throw', function ()
     expect($dns->getRecords('spatie.be', DNS_A))->toBe([]);
 });
 
-it('throws without a response status after the configured number of tries', function () {
+it('throws without a response status after the configured number of tries', function (array $types) {
     $dns = Dns::query()
         ->useHandlers([new ReactDns(new Factory)])
         ->useNameserver('192.0.2.1')
@@ -84,11 +85,14 @@ it('throws without a response status after the configured number of tries', func
 
     $start = microtime(true);
 
-    expect(fn () => $dns->getRecords('spatie.be', DNS_A))
+    expect(fn () => $dns->getRecords('spatie.be', $types))
         ->toThrow(fn (CouldNotFetchDns $exception) => expect($exception->responseStatus)->toBeNull());
 
     expect(microtime(true) - $start)->toBeGreaterThanOrEqual(2.0)->toBeLessThan(3.0);
-});
+})->with([
+    'one type' => [['A']],
+    'concurrent types' => [['A', 'MX', 'TXT']],
+]);
 
 it('sends the queries for all types at once', function () {
     $handler = new class(new Factory) extends ReactDns
@@ -160,9 +164,9 @@ it('asks the next nameserver only for the types that got no reply', function () 
             return ['192.0.2.1', '192.0.2.2'];
         }
 
-        protected function queryNameserver(array $queries, string $nameserver, int $tries): array
+        protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
         {
-            $this->asked[] = $nameserver.' '.implode(',', array_keys($queries));
+            $this->asked[] = $nameserver.' '.implode(',', array_keys($queries))." {$tries}";
 
             $answer = dnsMessage(answers: [
                 new ResourceRecord('spatie.be', Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
@@ -180,8 +184,83 @@ it('asks the next nameserver only for the types that got no reply', function () 
     $records = Dns::query()->useHandlers([$handler])->getRecords('spatie.be', ['MX', 'A']);
 
     expect(array_map(fn ($record) => $record->type(), $records))->toBe(['A', 'MX'])
-        ->and($handler->asked)->toBe(['192.0.2.1 A,MX', '192.0.2.2 MX']);
+        ->and($handler->asked)->toBe(['192.0.2.1 A,MX 2', '192.0.2.2 MX 1']);
 });
+
+it('preserves existing subclass hooks for multiple record types', function (ReactDns $handler) {
+    $records = Dns::query()->useHandlers([$handler])->useNameserver('127.0.0.1')
+        ->getRecords('spatie.be', ['MX', 'A']);
+
+    expect(array_map(fn ($record) => $record->type(), $records))->toBe(['A', 'MX'])
+        ->and(array_map(fn ($record) => $record->host(), $records))->toBe(['override.spatie.be', 'override.spatie.be']);
+})->with([
+    '__invoke' => fn () => new class(new Factory) extends ReactDns
+    {
+        public function __invoke(string $domain, int $flag, string $type): array
+        {
+            return parent::__invoke('override.'.$domain, $flag, $type);
+        }
+
+        protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
+        {
+            return array_map(fn (Query $query) => dnsMessage(answers: [
+                new ResourceRecord($query->name, Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
+                new ResourceRecord($query->name, Message::TYPE_MX, Message::CLASS_IN, 300, ['priority' => 10, 'target' => 'mail.spatie.be']),
+            ]), $queries);
+        }
+    },
+    'query' => fn () => new class(new Factory) extends ReactDns
+    {
+        protected function query(Query $query, array $nameservers, string $description): Message
+        {
+            return dnsMessage(answers: [
+                new ResourceRecord('override.spatie.be', Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
+                new ResourceRecord('override.spatie.be', Message::TYPE_MX, Message::CLASS_IN, 300, ['priority' => 10, 'target' => 'mail.spatie.be']),
+            ]);
+        }
+    },
+    'queryNameserver' => fn () => new class(new Factory) extends ReactDns
+    {
+        protected function queryNameserver(Query $query, string $nameserver, int $tries): Message
+        {
+            return dnsMessage(answers: [
+                new ResourceRecord('override.spatie.be', Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
+                new ResourceRecord('override.spatie.be', Message::TYPE_MX, Message::CLASS_IN, 300, ['priority' => 10, 'target' => 'mail.spatie.be']),
+            ]);
+        }
+    },
+]);
+
+it('reports the first failing type in record order rather than completion order', function (bool $transportFailure) {
+    $handler = new class(new Factory) extends ReactDns
+    {
+        public bool $transportFailure;
+
+        protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
+        {
+            return [
+                'TXT' => new RuntimeException('TXT failed first'),
+                'MX' => $this->transportFailure
+                    ? new RuntimeException('MX failed last')
+                    : dnsMessage(responseCode: Message::RCODE_REFUSED),
+                'A' => dnsMessage(answers: [
+                    new ResourceRecord('spatie.be', Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
+                ]),
+            ];
+        }
+    };
+
+    $handler->transportFailure = $transportFailure;
+
+    $dns = Dns::query()->useHandlers([$handler, new CustomHandler])->useNameserver('127.0.0.1')->throwOnErrorResponse();
+
+    expect(fn () => $dns->getRecords('spatie.be', ['TXT', 'MX', 'A']))
+        ->toThrow(function (CouldNotFetchDns $exception) use ($transportFailure) {
+            expect($exception->getMessage())->toContain('spatie.be MX @127.0.0.1')
+                ->and($exception->responseStatus)->toBe($transportFailure ? null : 'REFUSED')
+                ->and($exception->getPrevious()?->getMessage())->toBe($transportFailure ? 'MX failed last' : null);
+        });
+})->with([true, false]);
 
 it('throws when the nameserver hostname does not resolve', function () {
     Dns::query()
@@ -299,7 +378,7 @@ function reactDnsAnswering(Message $response): Dns
     {
         public Message $response;
 
-        protected function queryNameserver(array $queries, string $nameserver, int $tries): array
+        protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
         {
             return array_map(fn () => $this->response, $queries);
         }

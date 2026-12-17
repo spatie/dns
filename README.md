@@ -184,6 +184,8 @@ The dig handler starts a `dig` process to fetch records. When you run many looku
 
 The `ReactDns` handler sends the queries from inside PHP instead, so no process is started, and it asks for all record types at the same time. It returns the same records as the dig handler, and it supports `useNameserver()`, `setTimeout()`, `setRetries()` and `throwOnErrorResponse()` in the same way. It needs the [react/dns](https://github.com/reactphp/dns) package.
 
+Subclasses that override `__invoke()`, `query()` or `queryNameserver()` keep querying one record type at a time through those methods.
+
 ```bash
 composer require react/dns:^1.14
 ```

@@ -14,6 +14,7 @@ use React\Dns\Query\TimeoutException;
 use React\Dns\Query\TimeoutExecutor;
 use React\Dns\Query\UdpTransportExecutor;
 use React\EventLoop\StreamSelectLoop;
+use ReflectionMethod;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Throwable;
 
@@ -59,11 +60,37 @@ class ReactDns extends Handler
 
     public function __invoke(string $domain, int $flag, string $type): array
     {
-        return $this->getRecordsForTypes($domain, [$flag => $type]);
+        $type = mb_strtoupper($type);
+
+        if (! isset($this->typeCodes[$type])) {
+            throw UnsupportedRecordType::make($type);
+        }
+
+        $nameservers = $this->nameserverAddresses();
+
+        $description = "{$domain} {$type} @".implode(',', $nameservers);
+
+        $domain = $this->toAscii(rtrim($domain, '.'), $description);
+
+        $response = $this->query(
+            new Query($domain, $this->typeCodes[$type], Message::CLASS_IN),
+            $nameservers,
+            $description,
+        );
+
+        $this->guardAgainstErrorResponse($response, $description);
+
+        return $this->transform($type, $this->toLines($response, $type));
     }
 
     public function getRecordsForTypes(string $domain, array $types): array
     {
+        foreach (['__invoke', 'query', 'queryNameserver'] as $method) {
+            if ((new ReflectionMethod($this, $method))->getDeclaringClass()->getName() !== self::class) {
+                return parent::getRecordsForTypes($domain, $types);
+            }
+        }
+
         if ($types === []) {
             return [];
         }
@@ -89,7 +116,7 @@ class ReactDns extends Handler
             $queries[$type] = new Query($name, $this->typeCodes[$type], Message::CLASS_IN);
         }
 
-        $results = $this->query($queries, $nameservers);
+        $results = $this->queryTypes($queries, $nameservers);
 
         $records = [];
 
@@ -120,12 +147,35 @@ class ReactDns extends Handler
         return version_compare((string) InstalledVersions::getVersion('react/dns'), '1.14.0', '>=');
     }
 
+    /** @param array<int, string> $nameservers */
+    protected function query(Query $query, array $nameservers, string $description): Message
+    {
+        $tries = max(1, (int) $this->retries);
+
+        foreach ($nameservers as $nameserver) {
+            $result = $this->queryNameserver($query, $nameserver, $tries);
+
+            if ($result instanceof Message) {
+                return $result;
+            }
+
+            $tries = 1;
+        }
+
+        throw CouldNotFetchDns::queryFailed($description, $this->failureReason($result), $result);
+    }
+
+    protected function queryNameserver(Query $query, string $nameserver, int $tries): Message|Throwable
+    {
+        return $this->queryNameserverForTypes(['query' => $query], $nameserver, $tries)['query'];
+    }
+
     /**
      * @param  array<string, Query>  $queries
      * @param  array<int, string>  $nameservers
      * @return array<string, Message|Throwable>
      */
-    protected function query(array $queries, array $nameservers): array
+    protected function queryTypes(array $queries, array $nameservers): array
     {
         // dig spends extra tries on the first nameserver and asks the others once.
         $tries = max(1, (int) $this->retries);
@@ -133,7 +183,7 @@ class ReactDns extends Handler
         $results = [];
 
         foreach ($nameservers as $nameserver) {
-            $results = array_replace($results, $this->queryNameserver($queries, $nameserver, $tries));
+            $results = array_replace($results, $this->queryNameserverForTypes($queries, $nameserver, $tries));
 
             $queries = array_diff_key($queries, array_filter($results, fn ($result) => $result instanceof Message));
 
@@ -154,7 +204,7 @@ class ReactDns extends Handler
      * @param  array<string, Query>  $queries
      * @return array<string, Message|Throwable>
      */
-    protected function queryNameserver(array $queries, string $nameserver, int $tries): array
+    protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
     {
         $loop = new StreamSelectLoop;
 
