@@ -64,6 +64,10 @@ class ReactDns extends Handler
 
     public function getRecordsForTypes(string $domain, array $types): array
     {
+        if ($types === []) {
+            return [];
+        }
+
         $nameservers = $this->nameserverAddresses();
 
         $queries = [];

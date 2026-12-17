@@ -153,6 +153,12 @@ it('throws when the nameserver hostname does not resolve', function () {
         ->getRecords('spatie.be', DNS_A);
 })->throws(CouldNotFetchDns::class);
 
+it('does not look up the nameserver when no type is asked for', function () {
+    $dns = Dns::query()->useHandlers([new ReactDns(new Factory)])->useNameserver('nameserver.invalid');
+
+    expect($dns->getRecords('spatie.be', []))->toBe([]);
+});
+
 it('only returns records of the requested type, from the answer and the authority section', function () {
     $soa = [
         'mname' => 'ns1.example.com',
