@@ -154,21 +154,22 @@ class ReactDns extends Handler
     {
         $loop = new StreamSelectLoop;
 
-        $executor = new RetryExecutor(
-            new TimeoutExecutor(
-                new SelectiveTransportExecutor(
-                    new UdpTransportExecutor($nameserver, $loop),
-                    new TcpTransportExecutor($nameserver, $loop),
-                ),
-                max(1, (int) $this->timeout),
-                $loop,
-            ),
-            $tries - 1,
-        );
-
         $results = [];
 
         foreach ($queries as $type => $query) {
+            // A TCP connection that closes early fails every query on it, so each query gets its own.
+            $executor = new RetryExecutor(
+                new TimeoutExecutor(
+                    new SelectiveTransportExecutor(
+                        new UdpTransportExecutor($nameserver, $loop),
+                        new TcpTransportExecutor($nameserver, $loop),
+                    ),
+                    max(1, (int) $this->timeout),
+                    $loop,
+                ),
+                $tries - 1,
+            );
+
             $settle = function (Message|Throwable $outcome) use (&$results, $type): void {
                 $results[$type] = $outcome;
             };
