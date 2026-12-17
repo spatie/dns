@@ -182,7 +182,7 @@ $results = (new Dns)
 
 The dig handler starts a `dig` process to fetch records. When you run many lookups, starting those processes costs more CPU time than the lookups themselves.
 
-The `ReactDns` handler sends the queries from inside PHP instead, so no process is started. It returns the same records as the dig handler, and it supports `useNameserver()`, `setTimeout()`, `setRetries()` and `throwOnErrorResponse()` in the same way. It needs the [react/dns](https://github.com/reactphp/dns) package.
+The `ReactDns` handler sends the queries from inside PHP instead, so no process is started, and it asks for all record types at the same time. It returns the same records as the dig handler, and it supports `useNameserver()`, `setTimeout()`, `setRetries()` and `throwOnErrorResponse()` in the same way. It needs the [react/dns](https://github.com/reactphp/dns) package.
 
 ```bash
 composer require react/dns:^1.14
