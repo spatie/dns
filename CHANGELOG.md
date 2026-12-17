@@ -2,6 +2,22 @@
 
 All notable changes to `dns` will be documented in this file
 
+## 2.12.0 - 2026-12-17
+
+### Improvements
+
+The opt-in `ReactDns` handler now queries requested record types concurrently. Multi-type lookups no longer wait for each type before starting the next one.
+
+Record ordering, per-query timeouts, retries, nameserver fallback and error handling remain unchanged. Each concurrent query has its own TCP connection, so a closed connection cannot fail another record type.
+
+### Compatibility
+
+Existing `__invoke()`, `query()` and `queryNameserver()` overrides keep working with their original signatures. Subclasses that override these methods retain the single-type path. Default handlers and dependency requirements are unchanged.
+
+Thanks to @mattiasgeniar for the contribution in https://github.com/spatie/dns/pull/133.
+
+**Full changelog:** https://github.com/spatie/dns/compare/2.11.0...2.12.0
+
 ## 2.11.0 - 2026-12-16
 
 ### New feature
