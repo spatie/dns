@@ -14,6 +14,7 @@ use React\Dns\Query\TimeoutException;
 use React\Dns\Query\TimeoutExecutor;
 use React\Dns\Query\UdpTransportExecutor;
 use React\EventLoop\StreamSelectLoop;
+use ReflectionMethod;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Throwable;
 
@@ -69,7 +70,6 @@ class ReactDns extends Handler
 
         $description = "{$domain} {$type} @".implode(',', $nameservers);
 
-        // react/dns adds the root dot itself, so a name that already ends in one would end twice.
         $domain = $this->toAscii(rtrim($domain, '.'), $description);
 
         $response = $this->query(
@@ -81,6 +81,58 @@ class ReactDns extends Handler
         $this->guardAgainstErrorResponse($response, $description);
 
         return $this->transform($type, $this->toLines($response, $type));
+    }
+
+    public function getRecordsForTypes(string $domain, array $types): array
+    {
+        foreach (['__invoke', 'query', 'queryNameserver'] as $method) {
+            if ((new ReflectionMethod($this, $method))->getDeclaringClass()->getName() !== self::class) {
+                return parent::getRecordsForTypes($domain, $types);
+            }
+        }
+
+        if ($types === []) {
+            return [];
+        }
+
+        $nameservers = $this->nameserverAddresses();
+
+        $queries = [];
+
+        $descriptions = [];
+
+        foreach ($types as $type) {
+            $type = mb_strtoupper($type);
+
+            if (! isset($this->typeCodes[$type])) {
+                throw UnsupportedRecordType::make($type);
+            }
+
+            $descriptions[$type] = "{$domain} {$type} @".implode(',', $nameservers);
+
+            // react/dns adds the root dot itself, so a name that already ends in one would end twice.
+            $name = $this->toAscii(rtrim($domain, '.'), $descriptions[$type]);
+
+            $queries[$type] = new Query($name, $this->typeCodes[$type], Message::CLASS_IN);
+        }
+
+        $results = $this->queryTypes($queries, $nameservers);
+
+        $records = [];
+
+        foreach ($descriptions as $type => $description) {
+            $result = $results[$type];
+
+            if ($result instanceof Throwable) {
+                throw CouldNotFetchDns::queryFailed($description, $this->failureReason($result), $result);
+            }
+
+            $this->guardAgainstErrorResponse($result, $description);
+
+            $records = array_merge($records, $this->transform($type, $this->toLines($result, $type)));
+        }
+
+        return $records;
     }
 
     /**
@@ -98,7 +150,6 @@ class ReactDns extends Handler
     /** @param array<int, string> $nameservers */
     protected function query(Query $query, array $nameservers, string $description): Message
     {
-        // dig spends extra tries on the first nameserver and asks the others once.
         $tries = max(1, (int) $this->retries);
 
         foreach ($nameservers as $nameserver) {
@@ -114,37 +165,75 @@ class ReactDns extends Handler
         throw CouldNotFetchDns::queryFailed($description, $this->failureReason($result), $result);
     }
 
+    protected function queryNameserver(Query $query, string $nameserver, int $tries): Message|Throwable
+    {
+        return $this->queryNameserverForTypes(['query' => $query], $nameserver, $tries)['query'];
+    }
+
+    /**
+     * @param  array<string, Query>  $queries
+     * @param  array<int, string>  $nameservers
+     * @return array<string, Message|Throwable>
+     */
+    protected function queryTypes(array $queries, array $nameservers): array
+    {
+        // dig spends extra tries on the first nameserver and asks the others once.
+        $tries = max(1, (int) $this->retries);
+
+        $results = [];
+
+        foreach ($nameservers as $nameserver) {
+            $results = array_replace($results, $this->queryNameserverForTypes($queries, $nameserver, $tries));
+
+            $queries = array_diff_key($queries, array_filter($results, fn ($result) => $result instanceof Message));
+
+            if ($queries === []) {
+                return $results;
+            }
+
+            $tries = 1;
+        }
+
+        return $results;
+    }
+
     /**
      * A private loop leaves the application's global loop alone. It runs until it is empty,
      * so react/dns can still close the TCP connection of an answer too large for UDP.
+     *
+     * @param  array<string, Query>  $queries
+     * @return array<string, Message|Throwable>
      */
-    protected function queryNameserver(Query $query, string $nameserver, int $tries): Message|Throwable
+    protected function queryNameserverForTypes(array $queries, string $nameserver, int $tries): array
     {
         $loop = new StreamSelectLoop;
 
-        $executor = new RetryExecutor(
-            new TimeoutExecutor(
-                new SelectiveTransportExecutor(
-                    new UdpTransportExecutor($nameserver, $loop),
-                    new TcpTransportExecutor($nameserver, $loop),
+        $results = [];
+
+        foreach ($queries as $type => $query) {
+            // A TCP connection that closes early fails every query on it, so each query gets its own.
+            $executor = new RetryExecutor(
+                new TimeoutExecutor(
+                    new SelectiveTransportExecutor(
+                        new UdpTransportExecutor($nameserver, $loop),
+                        new TcpTransportExecutor($nameserver, $loop),
+                    ),
+                    max(1, (int) $this->timeout),
+                    $loop,
                 ),
-                max(1, (int) $this->timeout),
-                $loop,
-            ),
-            $tries - 1,
-        );
+                $tries - 1,
+            );
 
-        $result = null;
+            $settle = function (Message|Throwable $outcome) use (&$results, $type): void {
+                $results[$type] = $outcome;
+            };
 
-        $settle = function (Message|Throwable $outcome) use (&$result): void {
-            $result = $outcome;
-        };
-
-        $executor->query($query)->then($settle, $settle);
+            $executor->query($query)->then($settle, $settle);
+        }
 
         $loop->run();
 
-        return $result;
+        return $results;
     }
 
     protected function toAscii(string $domain, string $description): string

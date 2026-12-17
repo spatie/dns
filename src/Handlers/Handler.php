@@ -53,6 +53,21 @@ abstract class Handler
 
     abstract public function canHandle(): bool;
 
+    /**
+     * @param  array<int, string>  $types
+     * @return Record[]
+     */
+    public function getRecordsForTypes(string $domain, array $types): array
+    {
+        $records = [];
+
+        foreach ($types as $flag => $type) {
+            $records = array_merge($records, $this($domain, $flag, $type));
+        }
+
+        return $records;
+    }
+
     protected function transform(string $type, array $records): array
     {
         return array_filter(array_map(
