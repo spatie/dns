@@ -135,7 +135,7 @@ class ReactDns extends Handler
         foreach ($nameservers as $nameserver) {
             $results = array_replace($results, $this->queryNameserver($queries, $nameserver, $tries));
 
-            $queries = array_filter($queries, fn (string $type) => $results[$type] instanceof Throwable, ARRAY_FILTER_USE_KEY);
+            $queries = array_diff_key($queries, array_filter($results, fn ($result) => $result instanceof Message));
 
             if ($queries === []) {
                 return $results;
