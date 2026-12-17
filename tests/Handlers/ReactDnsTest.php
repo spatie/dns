@@ -2,9 +2,6 @@
 
 use React\Dns\Model\Message;
 use React\Dns\Model\Record as ResourceRecord;
-use React\Dns\Query\Query;
-use React\EventLoop\LoopInterface;
-use React\Promise\PromiseInterface;
 use Spatie\Dns\Dns;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
 use Spatie\Dns\Handlers\Dig;
@@ -13,9 +10,7 @@ use Spatie\Dns\Handlers\ReactDns;
 use Spatie\Dns\Support\Factory;
 use Spatie\Dns\Test\TestClasses\CustomHandler;
 
-use function React\Promise\resolve;
-
-it('returns the same records as dig', function (string $domain, string $nameserver, string $type) {
+it('returns the same records as dig', function (string $domain, string $nameserver, string|array $type) {
     $react = recordStrings(new ReactDns(new Factory), $domain, $nameserver, $type);
     $dig = recordStrings(new Dig(new Factory), $domain, $nameserver, $type);
 
@@ -32,6 +27,7 @@ it('returns the same records as dig', function (string $domain, string $nameserv
     ['cloudflare.com', 'a.gtld-servers.net', 'DS'],
     ['cloudflare.com.', 'ns3.cloudflare.com', 'MX'],
     ['münchen.de', 'a.nic.de', 'NS'],
+    ['cloudflare.com', 'ns3.cloudflare.com', ['A', 'AAAA', 'NS', 'SOA', 'MX', 'TXT', 'CAA']],
 ]);
 
 it('closes the connection of an answer that was too large for UDP', function () {
@@ -92,6 +88,20 @@ it('throws without a response status after the configured number of tries', func
         ->toThrow(fn (CouldNotFetchDns $exception) => expect($exception->responseStatus)->toBeNull());
 
     expect(microtime(true) - $start)->toBeGreaterThanOrEqual(2.0)->toBeLessThan(3.0);
+});
+
+it('sends the queries for all types at once', function () {
+    $dns = Dns::query()
+        ->useHandlers([new ReactDns(new Factory)])
+        ->useNameserver('192.0.2.1')
+        ->setTimeout(1)
+        ->setRetries(1);
+
+    $start = microtime(true);
+
+    expect(fn () => $dns->getRecords('spatie.be', ['A', 'MX', 'TXT']))->toThrow(CouldNotFetchDns::class);
+
+    expect(microtime(true) - $start)->toBeGreaterThanOrEqual(1.0)->toBeLessThan(2.0);
 });
 
 it('does not fall back to the next handler when a query fails', function () {
@@ -228,7 +238,7 @@ it('turns the answer into the record that dig output gives', function (string $t
     ],
 ]);
 
-function recordStrings(Handler $handler, string $domain, string $nameserver, string $type): array
+function recordStrings(Handler $handler, string $domain, string $nameserver, string|array $type): array
 {
     $records = array_map('strval', Dns::query()
         ->useHandlers([$handler])
@@ -246,9 +256,9 @@ function reactDnsAnswering(Message $response): Dns
     {
         public Message $response;
 
-        protected function sendQuery(Query $query, string $nameserver, int $tries, LoopInterface $loop): PromiseInterface
+        protected function queryNameserver(array $queries, string $nameserver, int $tries): array
         {
-            return resolve($this->response);
+            return array_map(fn () => $this->response, $queries);
         }
     };
 

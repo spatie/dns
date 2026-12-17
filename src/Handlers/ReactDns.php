@@ -13,11 +13,8 @@ use React\Dns\Query\TcpTransportExecutor;
 use React\Dns\Query\TimeoutException;
 use React\Dns\Query\TimeoutExecutor;
 use React\Dns\Query\UdpTransportExecutor;
-use React\EventLoop\LoopInterface;
 use React\EventLoop\StreamSelectLoop;
-use React\Promise\PromiseInterface;
 use Spatie\Dns\Exceptions\CouldNotFetchDns;
-use Spatie\Dns\Records\Record;
 use Throwable;
 
 class ReactDns extends Handler
@@ -67,37 +64,41 @@ class ReactDns extends Handler
 
     public function getRecordsForTypes(string $domain, array $types): array
     {
-        $lookups = [];
+        $nameservers = $this->nameserverAddresses();
 
-        $preparationError = null;
+        $queries = [];
 
-        // Types after one that cannot be prepared are never queried, as with one lookup per type.
+        $descriptions = [];
+
         foreach ($types as $type) {
-            try {
-                $lookups[] = $this->prepareLookup($domain, $type);
-            } catch (Throwable $error) {
-                $preparationError = $error;
+            $type = mb_strtoupper($type);
 
-                break;
+            if (! isset($this->typeCodes[$type])) {
+                throw UnsupportedRecordType::make($type);
             }
+
+            $descriptions[$type] = "{$domain} {$type} @".implode(',', $nameservers);
+
+            // react/dns adds the root dot itself, so a name that already ends in one would end twice.
+            $name = $this->toAscii(rtrim($domain, '.'), $descriptions[$type]);
+
+            $queries[$type] = new Query($name, $this->typeCodes[$type], Message::CLASS_IN);
         }
 
-        $outcomes = $this->queryConcurrently($lookups);
+        $responses = $this->query($queries, $nameservers);
 
         $records = [];
 
-        foreach ($lookups as $index => $lookup) {
-            $outcome = $outcomes[$index];
+        foreach ($descriptions as $type => $description) {
+            $response = $responses[$type];
 
-            if ($outcome instanceof Throwable) {
-                throw CouldNotFetchDns::queryFailed($lookup['description'], $this->failureReason($outcome), $outcome);
+            if ($response instanceof Throwable) {
+                throw CouldNotFetchDns::queryFailed($description, $this->failureReason($response), $response);
             }
 
-            $records = array_merge($records, $this->toRecords($outcome, $lookup['type'], $lookup['description']));
-        }
+            $this->guardAgainstErrorResponse($response, $description);
 
-        if ($preparationError !== null) {
-            throw $preparationError;
+            $records = array_merge($records, $this->transform($type, $this->toLines($response, $type)));
         }
 
         return $records;
@@ -116,56 +117,43 @@ class ReactDns extends Handler
     }
 
     /**
-     * A private loop leaves the application's global loop alone. It runs until it is empty,
-     * so react/dns can still close the TCP connection of an answer too large for UDP.
-     *
-     * @param  array<int, array{type: string, query: Query, nameservers: array<int, string>, description: string}>  $lookups
-     * @return array<int, Message|Throwable>
+     * @param  array<string, Query>  $queries
+     * @param  array<int, string>  $nameservers
+     * @return array<string, Message|Throwable>
      */
-    protected function queryConcurrently(array $lookups): array
+    protected function query(array $queries, array $nameservers): array
     {
-        $loop = new StreamSelectLoop;
+        // dig spends extra tries on the first nameserver and asks the others once.
+        $tries = max(1, (int) $this->retries);
 
-        $outcomes = [];
+        $results = [];
 
-        foreach ($lookups as $index => $lookup) {
-            $settle = function (Message|Throwable $outcome) use (&$outcomes, $index): void {
-                $outcomes[$index] = $outcome;
-            };
+        foreach ($nameservers as $nameserver) {
+            $results = array_replace($results, $this->queryNameserver($queries, $nameserver, $tries));
 
-            // dig spends extra tries on the first nameserver and asks the others once.
-            $this->queryInTurn($lookup['query'], $lookup['nameservers'], max(1, (int) $this->retries), $loop)
-                ->then($settle, $settle);
+            $queries = array_filter($queries, fn (string $type) => $results[$type] instanceof Throwable, ARRAY_FILTER_USE_KEY);
+
+            if ($queries === []) {
+                return $results;
+            }
+
+            $tries = 1;
         }
 
-        $loop->run();
-
-        return $outcomes;
+        return $results;
     }
 
     /**
-     * @param  array<int, string>  $nameservers
-     * @return PromiseInterface<Message>
+     * A private loop leaves the application's global loop alone. It runs until it is empty,
+     * so react/dns can still close the TCP connection of an answer too large for UDP.
+     *
+     * @param  array<string, Query>  $queries
+     * @return array<string, Message|Throwable>
      */
-    protected function queryInTurn(Query $query, array $nameservers, int $tries, LoopInterface $loop): PromiseInterface
+    protected function queryNameserver(array $queries, string $nameserver, int $tries): array
     {
-        $nameserver = array_shift($nameservers);
+        $loop = new StreamSelectLoop;
 
-        return $this->sendQuery($query, $nameserver, $tries, $loop)->then(
-            null,
-            function (Throwable $error) use ($query, $nameservers, $loop): PromiseInterface {
-                if ($nameservers === []) {
-                    throw $error;
-                }
-
-                return $this->queryInTurn($query, $nameservers, 1, $loop);
-            },
-        );
-    }
-
-    /** @return PromiseInterface<Message> */
-    protected function sendQuery(Query $query, string $nameserver, int $tries, LoopInterface $loop): PromiseInterface
-    {
         $executor = new RetryExecutor(
             new TimeoutExecutor(
                 new SelectiveTransportExecutor(
@@ -178,39 +166,19 @@ class ReactDns extends Handler
             $tries - 1,
         );
 
-        return $executor->query($query);
-    }
+        $results = [];
 
-    /** @return array{type: string, query: Query, nameservers: array<int, string>, description: string} */
-    protected function prepareLookup(string $domain, string $type): array
-    {
-        $type = mb_strtoupper($type);
+        foreach ($queries as $type => $query) {
+            $settle = function (Message|Throwable $outcome) use (&$results, $type): void {
+                $results[$type] = $outcome;
+            };
 
-        if (! isset($this->typeCodes[$type])) {
-            throw UnsupportedRecordType::make($type);
+            $executor->query($query)->then($settle, $settle);
         }
 
-        $nameservers = $this->nameserverAddresses();
+        $loop->run();
 
-        $description = "{$domain} {$type} @".implode(',', $nameservers);
-
-        // react/dns adds the root dot itself, so a name that already ends in one would end twice.
-        $domain = $this->toAscii(rtrim($domain, '.'), $description);
-
-        return [
-            'type' => $type,
-            'query' => new Query($domain, $this->typeCodes[$type], Message::CLASS_IN),
-            'nameservers' => $nameservers,
-            'description' => $description,
-        ];
-    }
-
-    /** @return Record[] */
-    protected function toRecords(Message $response, string $type, string $description): array
-    {
-        $this->guardAgainstErrorResponse($response, $description);
-
-        return $this->transform($type, $this->toLines($response, $type));
+        return $results;
     }
 
     protected function toAscii(string $domain, string $description): string
