@@ -89,20 +89,20 @@ class ReactDns extends Handler
             $queries[$type] = new Query($name, $this->typeCodes[$type], Message::CLASS_IN);
         }
 
-        $responses = $this->query($queries, $nameservers);
+        $results = $this->query($queries, $nameservers);
 
         $records = [];
 
         foreach ($descriptions as $type => $description) {
-            $response = $responses[$type];
+            $result = $results[$type];
 
-            if ($response instanceof Throwable) {
-                throw CouldNotFetchDns::queryFailed($description, $this->failureReason($response), $response);
+            if ($result instanceof Throwable) {
+                throw CouldNotFetchDns::queryFailed($description, $this->failureReason($result), $result);
             }
 
-            $this->guardAgainstErrorResponse($response, $description);
+            $this->guardAgainstErrorResponse($result, $description);
 
-            $records = array_merge($records, $this->transform($type, $this->toLines($response, $type)));
+            $records = array_merge($records, $this->transform($type, $this->toLines($result, $type)));
         }
 
         return $records;
