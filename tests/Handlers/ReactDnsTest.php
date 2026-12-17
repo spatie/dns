@@ -91,15 +91,19 @@ it('throws without a response status after the configured number of tries', func
 });
 
 it('sends the queries for all types at once', function () {
-    $dns = Dns::query()
-        ->useHandlers([new ReactDns(new Factory)])
-        ->useNameserver('192.0.2.1')
-        ->setTimeout(1)
-        ->setRetries(1);
+    $handler = new class(new Factory) extends ReactDns
+    {
+        protected function systemNameservers(): array
+        {
+            return ['192.0.2.1', '1.1.1.1'];
+        }
+    };
+
+    $dns = Dns::query()->useHandlers([$handler])->setTimeout(1)->setRetries(1);
 
     $start = microtime(true);
 
-    expect(fn () => $dns->getRecords('spatie.be', ['A', 'MX', 'TXT']))->toThrow(CouldNotFetchDns::class);
+    expect($dns->getRecords('cloudflare.com', ['A', 'MX', 'TXT']))->not->toBeEmpty();
 
     expect(microtime(true) - $start)->toBeGreaterThanOrEqual(1.0)->toBeLessThan(2.0);
 });
