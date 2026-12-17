@@ -99,15 +99,8 @@ class Dns
             ->setRetries($this->retries)
             ->throwOnErrorResponse($this->throwOnErrorResponse);
 
-        $records = [];
-
         try {
-            foreach ($types as $flag => $type) {
-                $records = array_merge(
-                    $records,
-                    $handler($domain, $flag, $type)
-                );
-            }
+            return $handler->getRecordsForTypes($domain, $types);
         } catch (CouldNotFetchDns $exception) {
             if ($handler->canHandle()) {
                 throw $exception;
@@ -115,8 +108,6 @@ class Dns
 
             return $this->getRecords($domain, $types);
         }
-
-        return $records;
     }
 
     /**
