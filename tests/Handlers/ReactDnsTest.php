@@ -150,6 +150,39 @@ it('spends the extra tries on the first nameserver and asks the others once', fu
     expect(microtime(true) - $start)->toBeGreaterThanOrEqual(3.0)->toBeLessThan(4.0);
 });
 
+it('asks the next nameserver only for the types that got no reply', function () {
+    $handler = new class(new Factory) extends ReactDns
+    {
+        public array $asked = [];
+
+        protected function systemNameservers(): array
+        {
+            return ['192.0.2.1', '192.0.2.2'];
+        }
+
+        protected function queryNameserver(array $queries, string $nameserver, int $tries): array
+        {
+            $this->asked[] = $nameserver.' '.implode(',', array_keys($queries));
+
+            $answer = dnsMessage(answers: [
+                new ResourceRecord('spatie.be', Message::TYPE_A, Message::CLASS_IN, 300, '192.0.2.10'),
+                new ResourceRecord('spatie.be', Message::TYPE_MX, Message::CLASS_IN, 300, ['priority' => 10, 'target' => 'mail.spatie.be']),
+            ]);
+
+            if ($nameserver === '192.0.2.1') {
+                return ['MX' => new RuntimeException('no reply'), 'A' => $answer];
+            }
+
+            return ['MX' => $answer];
+        }
+    };
+
+    $records = Dns::query()->useHandlers([$handler])->getRecords('spatie.be', ['MX', 'A']);
+
+    expect(array_map(fn ($record) => $record->type(), $records))->toBe(['A', 'MX'])
+        ->and($handler->asked)->toBe(['192.0.2.1 A,MX', '192.0.2.2 MX']);
+});
+
 it('throws when the nameserver hostname does not resolve', function () {
     Dns::query()
         ->useHandlers([new ReactDns(new Factory)])
