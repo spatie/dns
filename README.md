@@ -20,7 +20,7 @@ $dns->getRecords('spatie.be', 'A'); // returns only A records
 You can use various methods to retrieve info of a record.
 
 ```php
-$records = $dns->getRecords('spatie.be')
+$records = $dns->getRecords('spatie.be');
 
 $hostNameOfFirstRecord = $records[0]->host();
 ```
@@ -153,7 +153,7 @@ The dig and `ReactDns` handlers can read the response status. The native `dns_ge
 When you have a string that contains a dns record, you can convert it to a `Record`
 
 ```php
-use \Spatie\Dns\Support\Factory();
+use Spatie\Dns\Support\Factory;
 
 // returns instance of \Spatie\Dns\Records\CNAME
 (new Factory())->guess('www.spatie.be.       300     IN      CNAME   spatie.be.');
